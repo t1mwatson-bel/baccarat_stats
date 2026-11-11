@@ -20,7 +20,7 @@ if not BOT_TOKEN or not CHAT_ID:
 
 MOSCOW_TZ = pytz.timezone("Europe/Moscow")
 
-BASE_URL = "https://1xlite-1679.pro"
+BASE_URL = "https://rb0q652qykep.top"
 API = f"https://api.telegram.org/bot{BOT_TOKEN}"
 
 # Файл закрепления номеров за играми
