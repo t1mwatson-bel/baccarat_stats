@@ -13,12 +13,15 @@ import pytz
 BOT_TOKEN = os.getenv("BOT_TOKEN") or os.getenv("BOT_TOKEN_PROGNOZ")
 CHAT_ID = os.getenv("CHAT_ID_21") or os.getenv("CHAT_ID")
 
-# 👇 ТВОЙ ЛИЧНЫЙ ID ДЛЯ УВЕДОМЛЕНИЙ (ВПИШИ ЦИФРЫ БЕЗ КАВЫЧЕК)
-MY_ID = 123456789 
+# 👇 ID ДЛЯ УВЕДОМЛЕНИЙ БЕРЕТСЯ ИЗ ПЕРЕМЕННОЙ ОКРУЖЕНИЯ
+MY_ID = os.getenv("MY_ID")
 
 if not BOT_TOKEN or not CHAT_ID:
     print("❌ Ошибка: BOT_TOKEN или CHAT_ID не заданы!", flush=True)
     sys.exit(1)
+
+if not MY_ID:
+    print("⚠️ Внимание: переменная MY_ID не задана. Уведомления об ошибках отправляться не будут.", flush=True)
 
 MOSCOW_TZ = pytz.timezone("Europe/Moscow")
 
@@ -146,6 +149,9 @@ def get_game_number(game_id):
 def send_error_notification(error_text):
     global last_error_time
     
+    if not MY_ID:
+        return
+        
     current_time = time.time()
     
     # Защита от спама: шлем не чаще раза в минуту
