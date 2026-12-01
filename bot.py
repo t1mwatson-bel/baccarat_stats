@@ -13,8 +13,8 @@ import pytz
 BOT_TOKEN = os.getenv("BOT_TOKEN") or os.getenv("BOT_TOKEN_PROGNOZ")
 CHAT_ID = os.getenv("CHAT_ID_21") or os.getenv("CHAT_ID")
 
-# 👇 ТВОЙ ЛИЧНЫЙ ID ДЛЯ УВЕДОМЛЕНИЙ ОБ ОШИБКАХ
-MY_ID = 123456789  # <--- ЗАМЕНИ НА СВОЙ РЕАЛЬНЫЙ ID
+# 👇 ТВОЙ ЛИЧНЫЙ ID ДЛЯ УВЕДОМЛЕНИЙ (ВПИШИ ЦИФРЫ БЕЗ КАВЫЧЕК)
+MY_ID = 123456789 
 
 if not BOT_TOKEN or not CHAT_ID:
     print("❌ Ошибка: BOT_TOKEN или CHAT_ID не заданы!", flush=True)
@@ -58,6 +58,10 @@ HEADERS = {
     "Referer": f"{BASE_URL}/ru/live/2050671-baccara",
     "Cookie": "platform_type=desktop; auid=ua+l6mqq/My6Dm18AzGiAg==; lng=ru; cookies_agree_type=3; tzo=5; is12h=0; fatman_uuid=6130f537-4410-1609-a97d-d8e42c9bd207; che_g=256be28c-6643-4128-98f0-0b48cd8335d1; referral_values=%7B%22type%22%3A%22reflinkid%22%2C%22val%22%3A%22s_50970m_355c_%22%2C%22additional%22%3A%7B%22name_tag%22%3A%22tag%22%7D%7D; reflinkid=s_50970m_355c_; sh.session.id=8fd49537-b74b-421a-937d-c6cd70d37f4f; SESSION=5b56b60163a07a81e5a746330aceeb18; _ga=GA1.1.331026452.1789590750; _ga_7JGWL9SV66=GS2.1.s1789590750$o1$g1$t1789590772$j38$l0$h724394072; window_width=1056"
 }
+
+# Переменные для защиты от спама уведомлений
+last_error_time = 0
+ERROR_COOLDOWN = 60  # секунд между уведомлениями об ошибке
 
 # =====================================================================
 # ЗАГРУЗКА И СОХРАНЕНИЕ НОМЕРОВ
@@ -109,10 +113,6 @@ def save_game_numbers():
 def get_current_game_number():
     dt = datetime.now(MOSCOW_TZ)
 
-    # 03:00 = #N1
-    # 03:01 = #N2
-    # 02:59 = #N1440
-
     minutes = (dt.hour * 60 + dt.minute - 180) % 1440
 
     return minutes + 1
@@ -121,11 +121,9 @@ def get_current_game_number():
 def get_game_number(game_id):
     game_id = str(game_id)
 
-    # Если номер уже присвоен, не меняем его
     if game_id in game_numbers:
         return int(game_numbers[game_id])
 
-    # Новая игра получает номер текущей минуты
     number = get_current_game_number()
 
     game_numbers[game_id] = number
@@ -146,17 +144,39 @@ def get_game_number(game_id):
 # =====================================================================
 
 def send_error_notification(error_text):
+    global last_error_time
+    
+    current_time = time.time()
+    
+    # Защита от спама: шлем не чаще раза в минуту
+    if current_time - last_error_time < ERROR_COOLDOWN:
+        return
+        
+    last_error_time = current_time
+
+    print(f"📤 Попытка отправить уведомление в Telegram (ID: {MY_ID})...", flush=True)
+
     try:
-        requests.post(
+        payload = {
+            "chat_id": MY_ID,
+            "text": f"⚠️ ОШИБКА В РАБОТЕ БОТА\n\n{error_text}"
+        }
+        
+        response = requests.post(
             API + "/sendMessage",
-            json={
-                "chat_id": MY_ID,
-                "text": f"⚠️ ОШИБКА СОЕДИНЕНИЯ С API\n\n{error_text}"
-            },
-            timeout=5
+            json=payload,
+            timeout=15
         )
-    except Exception:
-        pass  # Если даже уведомление не ушло, молчим, чтобы не спамить
+
+        data = response.json()
+
+        if response.status_code == 200 and data.get("ok"):
+            print("✅ Уведомление об ошибке УСПЕШНО отправлено в Telegram", flush=True)
+        else:
+            print(f"❌ Telegram ОТКАЗАЛ в отправке: {data}", flush=True)
+
+    except Exception as e:
+        print(f"❌ КРИТИЧЕСКАЯ ОШИБКА ОТПРАВКИ В TELEGRAM: {e}", flush=True)
 
 
 # =====================================================================
@@ -193,7 +213,6 @@ def get_active_games():
 
     except Exception as e:
         print(f"❌ Ошибка API: {e}", flush=True)
-        # 👇 Отправка уведомления тебе в личку
         send_error_notification(str(e))
 
     return []
@@ -426,16 +445,8 @@ def main():
 
                 state = main_stat.get("S", "")
 
-                # -------------------------------------------------
-                # НОМЕР НЕ ПРИСВАИВАЕМ, ПОКА НЕТ КАРТ
-                # -------------------------------------------------
-
                 if not p_cards and not d_cards:
                     continue
-
-                # -------------------------------------------------
-                # ПЕРВОЕ ПОЯВЛЕНИЕ КАРТ — ПРИСВОЕНИЕ НОМЕРА
-                # -------------------------------------------------
 
                 game_number = get_game_number(game_id)
 
@@ -449,10 +460,6 @@ def main():
                     sort_keys=True
                 )
 
-                # -------------------------------------------------
-                # ПРОВЕРКА ИЗМЕНЕНИЙ
-                # -------------------------------------------------
-
                 if (
                     player_cards_history.get(game_id) == p1_str
                     and dealer_cards_history.get(game_id) == p2_str
@@ -463,10 +470,6 @@ def main():
                 player_cards_history[game_id] = p1_str
                 dealer_cards_history[game_id] = p2_str
                 game_state_history[game_id] = state
-
-                # -------------------------------------------------
-                # ПОДСЧЕТ РЕЗУЛЬТАТА
-                # -------------------------------------------------
 
                 p_score = calculate_score(p_cards)
                 d_score = calculate_score(d_cards)
@@ -481,10 +484,6 @@ def main():
                     state
                 )
 
-                # -------------------------------------------------
-                # ОТПРАВКА И ОБНОВЛЕНИЕ
-                # -------------------------------------------------
-
                 if game_id in messages:
                     edit_message(
                         messages[game_id],
@@ -496,10 +495,6 @@ def main():
 
                     if msg_id:
                         messages[game_id] = msg_id
-
-                # -------------------------------------------------
-                # ЗАВЕРШЕННАЯ ИГРА
-                # -------------------------------------------------
 
                 if is_game_finished(state):
                     processed_games.add(game_id)
@@ -514,7 +509,6 @@ def main():
                 flush=True
             )
 
-            # 👇 Тоже отправляем уведомление, если упал основной цикл
             send_error_notification(f"Основной цикл: {e}")
 
             time.sleep(5)
