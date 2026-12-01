@@ -1,4 +1,3 @@
-
 import os
 import sys
 import requests
@@ -13,6 +12,9 @@ import pytz
 
 BOT_TOKEN = os.getenv("BOT_TOKEN") or os.getenv("BOT_TOKEN_PROGNOZ")
 CHAT_ID = os.getenv("CHAT_ID_21") or os.getenv("CHAT_ID")
+
+# 👇 ТВОЙ ЛИЧНЫЙ ID ДЛЯ УВЕДОМЛЕНИЙ ОБ ОШИБКАХ
+MY_ID = 123456789  # <--- ЗАМЕНИ НА СВОЙ РЕАЛЬНЫЙ ID
 
 if not BOT_TOKEN or not CHAT_ID:
     print("❌ Ошибка: BOT_TOKEN или CHAT_ID не заданы!", flush=True)
@@ -140,6 +142,24 @@ def get_game_number(game_id):
 
 
 # =====================================================================
+# УВЕДОМЛЕНИЯ ОБ ОШИБКАХ
+# =====================================================================
+
+def send_error_notification(error_text):
+    try:
+        requests.post(
+            API + "/sendMessage",
+            json={
+                "chat_id": MY_ID,
+                "text": f"⚠️ ОШИБКА СОЕДИНЕНИЯ С API\n\n{error_text}"
+            },
+            timeout=5
+        )
+    except Exception:
+        pass  # Если даже уведомление не ушло, молчим, чтобы не спамить
+
+
+# =====================================================================
 # ПОЛУЧЕНИЕ ИГР
 # =====================================================================
 
@@ -173,6 +193,8 @@ def get_active_games():
 
     except Exception as e:
         print(f"❌ Ошибка API: {e}", flush=True)
+        # 👇 Отправка уведомления тебе в личку
+        send_error_notification(str(e))
 
     return []
 
@@ -491,6 +513,9 @@ def main():
                 f"❌ Ошибка основного цикла: {e}",
                 flush=True
             )
+
+            # 👇 Тоже отправляем уведомление, если упал основной цикл
+            send_error_notification(f"Основной цикл: {e}")
 
             time.sleep(5)
 
