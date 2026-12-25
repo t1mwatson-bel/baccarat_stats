@@ -31,12 +31,8 @@ API = f"https://api.telegram.org/bot{BOT_TOKEN}"
 # Файл закрепления номеров за играми
 GAME_NUMBERS_FILE = "game_numbers.json"
 
-messages = {}
 processed_games = set()
 
-player_cards_history = {}
-dealer_cards_history = {}
-game_state_history = {}
 
 # Номер каждой игры закрепляется за ее ID
 game_numbers = {}
@@ -214,7 +210,6 @@ def get_active_games():
             return [
                 g for g in games
                 if g.get("liga", {}).get("id") == 2050671
-                and str(g.get("id")) not in processed_games
             ]
 
     except Exception as e:
@@ -420,103 +415,160 @@ def edit_message(message_id, text):
 # ОСНОВНОЙ ЦИКЛ
 # =====================================================================
 
+DELIVERY_FILE = "baccarat_delivery.json"
+records = {}
+
+
+def save_delivery():
+    tmp = DELIVERY_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"chat": str(CHAT_ID), "games": records}, f, ensure_ascii=False)
+    os.replace(tmp, DELIVERY_FILE)
+
+
+def load_delivery():
+    if not os.path.exists(DELIVERY_FILE):
+        return
+    with open(DELIVERY_FILE, encoding="utf-8") as f:
+        data = json.load(f)
+    if data["chat"] == str(CHAT_ID):
+        records.update(data["games"])
+        processed_games.update(k for k, v in records.items() if v.get("done"))
+
+
+def hand(raw):
+    cards = parse_cards(raw)
+    if len(cards) > 3:
+        raise ValueError("слишком много карт")
+    result = []
+    for c in cards:
+        rank, suit = int(c["R"]), int(c["S"])
+        if rank not in RANKS or suit not in SUITS_NAMES:
+            raise ValueError("неизвестная карта")
+        result.append({"R": rank, "S": suit})
+    return result
+
+
+def complete_layout(p, b):
+    """Standard baccarat draw table. Require every expected card."""
+    if min(len(p), len(b)) < 2:
+        return False
+    x, y = calculate_score(p[:2]), calculate_score(b[:2])
+    if max(x, y) >= 8:
+        return len(p) == len(b) == 2
+    if len(p) != (3 if x <= 5 else 2):
+        return False
+    if len(p) == 2:
+        draw = y <= 5
+    else:
+        z = calculate_score(p[2:])
+        draw = (y <= 2 or (y == 3 and z != 8) or
+                (y == 4 and 2 <= z <= 7) or (y == 5 and 4 <= z <= 7)
+                or (y == 6 and z in (6, 7)))
+    return len(b) == (3 if draw else 2)
+
+
+def observe(game, now):
+    gid = str(game["id"])
+    if gid in processed_games or records.get(gid, {}).get("final"):
+        return
+    stat = game["scores"]["statistic"]["main"]
+    p, b = hand(stat.get("P")), hand(stat.get("B"))
+    if not p and not b:
+        return
+    number = get_game_number(gid)
+    row = records.setdefault(gid, dict(number=number, created=now, retry=0))
+    row["missing"] = 0
+    state = str(stat.get("S", ""))
+    final = is_game_finished(state)
+    if len(p) < len(row.get("p", [])) or len(b) < len(row.get("b", [])):
+        return
+    if final and min(len(p),len(b)) < 2:
+        return
+    row.update(p=p, b=b, state=state, final=final)
+    if final:
+        row["retry"] = 0
+
+
+def deliver(gid, row, now):
+    p, b = row["p"], row["b"]
+    text = build_message(row["number"], gid, p, b, calculate_score(p),
+                         calculate_score(b), row["state"])
+    if row.get("inferred"):
+        text += " #поКартам"
+    if text == row.get("sent") or now < row["retry"]:
+        return
+    if row.get("mid"):
+        ok = edit_message(row["mid"], text)
+    else:
+        row["mid"] = send_message(text)
+        ok = bool(row["mid"])
+    if not ok:
+        row["fails"] = row.get("fails", 0) + 1
+        row["retry"] = now + min(90, 2 ** min(7, row["fails"]))
+        print(f"Повтор Telegram #N{row['number']} ID {gid}, попытка {row['fails']}", flush=True)
+    else:
+        row.update(sent=text, fails=0, retry=0)
+        if row["final"]:
+            row["done"] = True
+            processed_games.add(gid)
+            print(f"Финал #N{row['number']} ID {gid} ({row['state']})", flush=True)
+    save_delivery()
+
+
+def tick(games, now):
+    # Empty feed or transport errors never establish disappearance.
+    visible = {str(g["id"]) for g in games if g.get("id")}
+    for game in games:
+        try:
+            if game.get("id"):
+                observe(game, now)
+        except (KeyError, ValueError, TypeError, AttributeError) as exc:
+            print(f"Ошибка карт ID {game.get('id')}: {exc}", flush=True)
+    latest = max((records[k]["created"] for k in visible if k in records), default=0)
+    dirty = False
+    queue = []
+    for gid, row in list(records.items()):
+        if row.get("done"):
+            if now-row["created"] > 7200:
+                del records[gid]
+                processed_games.discard(gid)
+                dirty = True
+            continue
+        if not row.get("final") and gid not in visible and latest > row["created"]:
+            row["missing"] = row.get("missing", 0)+1
+            if row["missing"] >= 2 and row.get("p") and complete_layout(row["p"],row["b"]):
+                row.update(final=True, inferred=True, state="finished", retry=0)
+                dirty = True
+            elif row["missing"] == 2:
+                print(f"Нет полного результата #N{row['number']} ID {gid}, жду API", flush=True)
+        if not row.get("final") and now-row["created"] > 7200:
+            print(f"Не подтверждена #N{row['number']} ID {gid}", flush=True)
+            del records[gid]
+            dirty = True
+            continue
+        if "p" in row:
+            queue.append((gid,row))
+            if row["final"] and not row.get("queued"):
+                row["queued"] = True
+                dirty = True
+    if dirty:
+        save_delivery()
+    for gid, row in sorted(queue, key=lambda item: not item[1]["final"]):
+        deliver(gid,row,now)
+
+
 def main():
     load_game_numbers()
-
-    print("🔄 ПАРСЕР БАККАРА ЗАПУЩЕН", flush=True)
-    print("🕒 03:00 МСК — #N1", flush=True)
-    print("🔁 Цикл #N1 — #N1440", flush=True)
-    print("🃏 Номер присваивается при первом появлении карт", flush=True)
-
+    load_delivery()
+    print("Баккара 24/7 · контроль финалов · 03:00 МСК — #N1", flush=True)
     while True:
         try:
-            active_games = get_active_games()
-
-            if not active_games:
-                time.sleep(3)
-                continue
-
-            for game in active_games:
-
-                game_id = str(game.get("id"))
-
-                main_stat = (
-                    game.get("scores", {})
-                    .get("statistic", {})
-                    .get("main", {})
-                )
-
-                p_cards = parse_cards(main_stat.get("P", "[]"))
-                d_cards = parse_cards(main_stat.get("B", "[]"))
-
-                state = main_stat.get("S", "")
-
-                if not p_cards and not d_cards:
-                    continue
-
-                game_number = get_game_number(game_id)
-
-                p1_str = json.dumps(
-                    p_cards,
-                    sort_keys=True
-                )
-
-                p2_str = json.dumps(
-                    d_cards,
-                    sort_keys=True
-                )
-
-                if (
-                    player_cards_history.get(game_id) == p1_str
-                    and dealer_cards_history.get(game_id) == p2_str
-                    and game_state_history.get(game_id) == state
-                ):
-                    continue
-
-                player_cards_history[game_id] = p1_str
-                dealer_cards_history[game_id] = p2_str
-                game_state_history[game_id] = state
-
-                p_score = calculate_score(p_cards)
-                d_score = calculate_score(d_cards)
-
-                msg = build_message(
-                    game_number,
-                    game_id,
-                    p_cards,
-                    d_cards,
-                    p_score,
-                    d_score,
-                    state
-                )
-
-                if game_id in messages:
-                    edit_message(
-                        messages[game_id],
-                        msg
-                    )
-
-                else:
-                    msg_id = send_message(msg)
-
-                    if msg_id:
-                        messages[game_id] = msg_id
-
-                if is_game_finished(state):
-                    processed_games.add(game_id)
-
-                time.sleep(0.2)
-
+            tick(get_active_games(), time.time())
             time.sleep(2)
-
         except Exception as e:
-            print(
-                f"❌ Ошибка основного цикла: {e}",
-                flush=True
-            )
-
+            print(f"Ошибка основного цикла: {e}", flush=True)
             send_error_notification(f"Основной цикл: {e}")
-
             time.sleep(5)
 
 
